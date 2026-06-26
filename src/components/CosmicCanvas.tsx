@@ -3,9 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useRef, useEffect } from 'react';
+import React, { useRef, useEffect, useCallback } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { Stars, Trail } from '@react-three/drei';
+import { Stars } from '@react-three/drei';
 import { EffectComposer, Bloom, Vignette } from '@react-three/postprocessing';
 import * as THREE from 'three';
 import { useGameStore, THEMES } from '../store/useGameStore';
@@ -22,21 +22,28 @@ function SceneInteraction({
 }) {
   const addForce = useGameStore((state) => state.addForce);
   const { camera, gl } = useThree();
+  const planeRef = useRef(new THREE.Plane(new THREE.Vector3(0, 0, 1), 0));
+  const raycasterRef = useRef(new THREE.Raycaster());
+  const mouseRef = useRef(new THREE.Vector2());
 
   useEffect(() => {
-    const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
-    const raycaster = new THREE.Raycaster();
-    const mouse = new THREE.Vector2();
+    const plane = planeRef.current;
+    const raycaster = raycasterRef.current;
+    const mouse = mouseRef.current;
+    const domElement = gl.domElement;
 
-    const updateMousePos = (clientX: number, clientY: number) => {
-      const rect = gl.domElement.getBoundingClientRect();
+    const updateMousePos = (clientX: number, clientY: number): THREE.Vector3 | null => {
+      const rect = domElement.getBoundingClientRect();
       mouse.x = ((clientX - rect.left) / rect.width) * 2 - 1;
       mouse.y = -((clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(mouse, camera);
       const target = new THREE.Vector3();
-      raycaster.ray.intersectPlane(plane, target);
-      mousePosRef.current = target;
-      return target;
+      const hit = raycaster.ray.intersectPlane(plane, target);
+      if (hit) {
+        mousePosRef.current = target;
+        return target;
+      }
+      return mousePosRef.current;
     };
 
     const handlePointerMove = (e: PointerEvent) => {
@@ -44,12 +51,15 @@ function SceneInteraction({
     };
 
     const handlePointerDown = (e: PointerEvent) => {
-      window.focus();
+      // Only handle clicks on the canvas itself
+      if (e.target !== domElement) return;
+
       const pos = updateMousePos(e.clientX, e.clientY);
+      if (!pos) return;
+
       if (e.button === 0) {
         addForce({ x: pos.x, y: pos.y, z: pos.z }, 'attractor');
       } else if (e.button === 2) {
-        // Right-click: permanent gravity well
         addForce({ x: pos.x, y: pos.y, z: pos.z }, 'attractor', true);
       }
     };
@@ -58,14 +68,8 @@ function SceneInteraction({
       if (e.code === 'Space') {
         e.preventDefault();
         if (mousePosRef.current) {
-          addForce(
-            {
-              x: mousePosRef.current.x,
-              y: mousePosRef.current.y,
-              z: mousePosRef.current.z,
-            },
-            'repulsor'
-          );
+          const p = mousePosRef.current;
+          addForce({ x: p.x, y: p.y, z: p.z }, 'repulsor');
         }
       }
       if (e.code === 'KeyP') {
@@ -84,18 +88,18 @@ function SceneInteraction({
 
     const handleContextMenu = (e: Event) => e.preventDefault();
 
-    window.addEventListener('pointermove', handlePointerMove);
-    window.addEventListener('pointerdown', handlePointerDown);
+    domElement.addEventListener('pointermove', handlePointerMove);
+    domElement.addEventListener('pointerdown', handlePointerDown);
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
-    window.addEventListener('contextmenu', handleContextMenu);
+    domElement.addEventListener('contextmenu', handleContextMenu);
 
     return () => {
-      window.removeEventListener('pointermove', handlePointerMove);
-      window.removeEventListener('pointerdown', handlePointerDown);
+      domElement.removeEventListener('pointermove', handlePointerMove);
+      domElement.removeEventListener('pointerdown', handlePointerDown);
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
-      window.removeEventListener('contextmenu', handleContextMenu);
+      domElement.removeEventListener('contextmenu', handleContextMenu);
     };
   }, [camera, gl, addForce, mousePosRef, shiftRef]);
 
@@ -110,15 +114,18 @@ function ScreenshotHandler() {
 
   useEffect(() => {
     if (screenshotRequested) {
-      // Render one clean frame then capture
-      gl.render(scene, camera);
-      const dataUrl = gl.domElement.toDataURL('image/png');
-      const link = document.createElement('a');
-      link.download = `cosmic-flow-${Date.now()}.png`;
-      link.href = dataUrl;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      try {
+        gl.render(scene, camera);
+        const dataUrl = gl.domElement.toDataURL('image/png');
+        const link = document.createElement('a');
+        link.download = `cosmic-flow-${Date.now()}.png`;
+        link.href = dataUrl;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      } catch (e) {
+        console.warn('Screenshot failed:', e);
+      }
       clearRequest();
     }
   }, [screenshotRequested, gl, scene, camera, clearRequest]);
@@ -126,38 +133,7 @@ function ScreenshotHandler() {
   return null;
 }
 
-/* ─── Camera Shake on Force Placement ─── */
-function CameraShaker() {
-  const forceFields = useGameStore((s) => s.forceFields);
-  const shakeIntensity = useRef(0);
-  const prevCount = useRef(0);
-  const basePos = useRef(new THREE.Vector3(0, 0, 20));
-  const { camera } = useThree();
-
-  useFrame(() => {
-    const count = Object.keys(forceFields).length;
-    if (count > prevCount.current) {
-      shakeIntensity.current = 0.25;
-    }
-    prevCount.current = count;
-
-    if (shakeIntensity.current > 0.005) {
-      camera.position.x =
-        basePos.current.x + (Math.random() - 0.5) * shakeIntensity.current;
-      camera.position.y =
-        basePos.current.y + (Math.random() - 0.5) * shakeIntensity.current;
-      shakeIntensity.current *= 0.88;
-    } else {
-      camera.position.x = basePos.current.x;
-      camera.position.y = basePos.current.y;
-      shakeIntensity.current = 0;
-    }
-  });
-
-  return null;
-}
-
-/* ─── Local Cursor with Trail ─── */
+/* ─── Local Cursor (simple glowing sphere, no Trail to avoid meshline issues) ─── */
 function LocalCursor({
   mousePosRef,
 }: {
@@ -168,35 +144,55 @@ function LocalCursor({
 
   useFrame((state) => {
     if (meshRef.current && mousePosRef.current) {
-      meshRef.current.position.lerp(mousePosRef.current, 0.5);
-      const scale = 1 + Math.sin(state.clock.elapsedTime * 8) * 0.2;
+      meshRef.current.position.lerp(mousePosRef.current, 0.4);
+      const scale = 1 + Math.sin(state.clock.elapsedTime * 6) * 0.15;
       meshRef.current.scale.set(scale, scale, scale);
     }
   });
 
   return (
-    <Trail
-      width={0.5}
-      length={20}
-      color={new THREE.Color(myColor)}
-      attenuation={(t) => t * t}
-    >
+    <group>
       <mesh ref={meshRef}>
-        <sphereGeometry args={[0.2, 32, 32]} />
-        <meshBasicMaterial color={myColor} transparent opacity={0.8} />
-        {/* Outer glow */}
-        <mesh>
-          <sphereGeometry args={[0.6, 32, 32]} />
-          <meshBasicMaterial
-            color={myColor}
-            transparent
-            opacity={0.15}
-            blending={THREE.AdditiveBlending}
-            depthWrite={false}
-          />
-        </mesh>
+        <sphereGeometry args={[0.15, 24, 24]} />
+        <meshBasicMaterial color={myColor} transparent opacity={0.9} />
       </mesh>
-    </Trail>
+      {/* Outer glow ring */}
+      <mesh ref={(ref) => {
+        if (ref && meshRef.current) {
+          // Sync position in useFrame instead
+        }
+      }}>
+      </mesh>
+    </group>
+  );
+}
+
+/* We need a wrapper for the glow that follows the cursor */
+function CursorGlow({
+  mousePosRef,
+}: {
+  mousePosRef: React.MutableRefObject<THREE.Vector3 | null>;
+}) {
+  const myColor = useGameStore((state) => state.myColor);
+  const glowRef = useRef<THREE.Mesh>(null);
+
+  useFrame(() => {
+    if (glowRef.current && mousePosRef.current) {
+      glowRef.current.position.lerp(mousePosRef.current, 0.3);
+    }
+  });
+
+  return (
+    <mesh ref={glowRef}>
+      <sphereGeometry args={[0.5, 24, 24]} />
+      <meshBasicMaterial
+        color={myColor}
+        transparent
+        opacity={0.12}
+        blending={THREE.AdditiveBlending}
+        depthWrite={false}
+      />
+    </mesh>
   );
 }
 
@@ -216,9 +212,9 @@ function RotatingStars() {
       <Stars
         radius={100}
         depth={50}
-        count={6000}
+        count={5000}
         factor={4}
-        saturation={0.1}
+        saturation={0}
         fade
         speed={0.8}
       />
@@ -238,30 +234,30 @@ export function CosmicCanvas() {
       <Canvas
         camera={{ position: [0, 0, 20], fov: 60 }}
         gl={{ preserveDrawingBuffer: true, antialias: true }}
+        onCreated={({ gl }) => {
+          gl.setClearColor(new THREE.Color(bg));
+        }}
       >
         <color attach="background" args={[bg]} />
-
-        <ambientLight intensity={0.15} />
-        <pointLight position={[10, 10, 10]} intensity={0.3} color="#8866ff" />
+        <ambientLight intensity={0.2} />
 
         <RotatingStars />
-
         <Particles mousePosRef={mousePosRef} shiftRef={shiftRef} />
         <ForceFields />
         <LocalCursor mousePosRef={mousePosRef} />
+        <CursorGlow mousePosRef={mousePosRef} />
 
         <SceneInteraction mousePosRef={mousePosRef} shiftRef={shiftRef} />
         <ScreenshotHandler />
-        <CameraShaker />
 
         <EffectComposer>
           <Bloom
-            luminanceThreshold={0.15}
+            luminanceThreshold={0.2}
             mipmapBlur
-            intensity={2.0}
-            radius={0.85}
+            intensity={1.8}
+            radius={0.8}
           />
-          <Vignette offset={0.3} darkness={0.65} />
+          <Vignette offset={0.3} darkness={0.6} />
         </EffectComposer>
       </Canvas>
     </div>

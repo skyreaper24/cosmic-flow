@@ -16,4 +16,11 @@ export default defineConfig({
       '@': path.resolve(__dirname, '.'),
     },
   },
+  server: {
+    fs: {
+      // Allow serving files from project root — needed when path contains special chars
+      allow: [path.resolve(__dirname)],
+      strict: false,
+    },
+  },
 });

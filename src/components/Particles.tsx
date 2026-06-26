@@ -10,8 +10,8 @@ import { useGameStore, THEMES } from '../store/useGameStore';
 import { computeCurl } from '../utils/curlNoise';
 import { gameStats } from '../utils/gameStats';
 
-const MAX_PARTICLES = 30000;
-const PARTICLE_LIFETIME = 4.0;
+const MAX_PARTICLES = 25000;
+const PARTICLE_LIFETIME = 3.5;
 
 interface Particle {
   active: boolean;
@@ -31,7 +31,7 @@ export function Particles({
 }) {
   const meshRef = useRef<THREE.InstancedMesh>(null);
 
-  // Soft radial gradient texture for particles
+  // Soft radial gradient texture
   const particleTexture = useMemo(() => {
     const canvas = document.createElement('canvas');
     canvas.width = 64;
@@ -39,19 +39,18 @@ export function Particles({
     const ctx = canvas.getContext('2d')!;
     const gradient = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
     gradient.addColorStop(0, 'rgba(255,255,255,1)');
-    gradient.addColorStop(0.12, 'rgba(255,255,255,0.9)');
-    gradient.addColorStop(0.35, 'rgba(255,255,255,0.35)');
-    gradient.addColorStop(0.65, 'rgba(255,255,255,0.08)');
+    gradient.addColorStop(0.2, 'rgba(255,255,255,0.8)');
+    gradient.addColorStop(0.5, 'rgba(255,255,255,0.2)');
     gradient.addColorStop(1, 'rgba(255,255,255,0)');
     ctx.fillStyle = gradient;
     ctx.fillRect(0, 0, 64, 64);
     return new THREE.CanvasTexture(canvas);
   }, []);
 
-  // Initialize instance colors
+  // Initialize instance colors once
   React.useEffect(() => {
     if (meshRef.current) {
-      const color = new THREE.Color();
+      const color = new THREE.Color(0, 0, 0);
       for (let i = 0; i < MAX_PARTICLES; i++) {
         meshRef.current.setColorAt(i, color);
       }
@@ -61,13 +60,14 @@ export function Particles({
     }
   }, []);
 
-  const myColor = useGameStore((state) => state.myColor);
-  const forceFields = useGameStore((state) => state.forceFields);
-  const particleDensity = useGameStore((state) => state.particleDensity);
-  const forceStrength = useGameStore((state) => state.forceStrength);
-  const theme = useGameStore((state) => state.theme);
-  const themeConfig = THEMES[theme];
+  // Read store values
+  const myColor = useGameStore((s) => s.myColor);
+  const forceFields = useGameStore((s) => s.forceFields);
+  const particleDensity = useGameStore((s) => s.particleDensity);
+  const forceStrength = useGameStore((s) => s.forceStrength);
+  const theme = useGameStore((s) => s.theme);
 
+  // Particle pool
   const particles = useMemo(() => {
     const arr: Particle[] = [];
     for (let i = 0; i < MAX_PARTICLES; i++) {
@@ -88,23 +88,25 @@ export function Particles({
   const fpsFrames = useRef(0);
   const fpsTime = useRef(performance.now());
 
-  const spawnParticle = (
-    pos: THREE.Vector3,
-    colorHex: string,
-    spread = 1.5
-  ) => {
+  // Reusable vectors to avoid GC pressure
+  const _fPos = useMemo(() => new THREE.Vector3(), []);
+  const _dir = useMemo(() => new THREE.Vector3(), []);
+  const _up = useMemo(() => new THREE.Vector3(0, 1, 0), []);
+  const _quat = useMemo(() => new THREE.Quaternion(), []);
+
+  const spawnParticle = (pos: THREE.Vector3, colorHex: string, spread: number) => {
     const p = particles[spawnIndex.current];
     p.active = true;
-    p.position.copy(pos);
-    p.position.x += (Math.random() - 0.5) * spread;
-    p.position.y += (Math.random() - 0.5) * spread;
-    p.position.z += (Math.random() - 0.5) * spread;
-
-    const velSpread = spread > 2 ? 4.0 : 2.0;
+    p.position.set(
+      pos.x + (Math.random() - 0.5) * spread,
+      pos.y + (Math.random() - 0.5) * spread,
+      pos.z + (Math.random() - 0.5) * spread
+    );
+    const velScale = spread > 2 ? 3.5 : 2.0;
     p.velocity.set(
-      (Math.random() - 0.5) * velSpread,
-      (Math.random() - 0.5) * velSpread,
-      (Math.random() - 0.5) * velSpread
+      (Math.random() - 0.5) * velScale,
+      (Math.random() - 0.5) * velScale,
+      (Math.random() - 0.5) * velScale
     );
     p.color.set(colorHex);
     p.baseColor.set(colorHex);
@@ -116,41 +118,37 @@ export function Particles({
   useFrame((state, delta) => {
     if (!meshRef.current) return;
 
-    // ── FPS tracking ──
+    // Clamp delta to prevent huge jumps on tab switch
+    const dt = Math.min(delta, 0.05);
+
+    // FPS tracking
     fpsFrames.current++;
     const now = performance.now();
     if (now - fpsTime.current >= 500) {
-      gameStats.fps = Math.round(
-        fpsFrames.current / ((now - fpsTime.current) / 1000)
-      );
+      gameStats.fps = Math.round(fpsFrames.current / ((now - fpsTime.current) / 1000));
       fpsFrames.current = 0;
       fpsTime.current = now;
     }
 
-    // ── Spawn particles at cursor ──
+    // Spawn at cursor
+    const themeConfig = THEMES[theme];
     if (mousePosRef.current) {
       const isBurst = shiftRef.current;
-      const count = isBurst ? particleDensity * 4 : particleDensity;
-      const spread = isBurst ? 4.0 : 1.5;
+      const count = isBurst ? Math.min(particleDensity * 3, 200) : particleDensity;
+      const spread = isBurst ? 3.5 : 1.2;
 
       for (let i = 0; i < count; i++) {
-        // 30% chance to use a random theme color for visual variety
-        const useVariety = Math.random() < 0.3;
-        const color = useVariety
-          ? themeConfig.colors[
-              Math.floor(Math.random() * themeConfig.colors.length)
-            ]
+        const useVariety = Math.random() < 0.25;
+        const col = useVariety
+          ? themeConfig.colors[Math.floor(Math.random() * themeConfig.colors.length)]
           : myColor;
-        spawnParticle(mousePosRef.current, color, spread);
+        spawnParticle(mousePosRef.current, col, spread);
       }
     }
 
-    // ── Physics simulation ──
+    // Physics
     const forces = Object.values(forceFields);
-    const up = new THREE.Vector3(0, 1, 0);
-    const quaternion = new THREE.Quaternion();
     const emberColor = new THREE.Color(themeConfig.emberColor);
-    const whiteColor = new THREE.Color('#ffffff');
 
     let activeCount = 0;
 
@@ -165,7 +163,7 @@ export function Particles({
       }
 
       activeCount++;
-      p.life -= delta;
+      p.life -= dt;
       if (p.life <= 0) {
         p.active = false;
         dummy.scale.set(0, 0, 0);
@@ -174,65 +172,62 @@ export function Particles({
         continue;
       }
 
-      // Curl noise with slow time drift
+      // Curl noise
       const t = state.clock.elapsedTime * 0.08;
       const curl = computeCurl(
         p.position.x * 0.3 + t,
         p.position.y * 0.3,
         p.position.z * 0.3
       );
-      p.velocity.add(curl.multiplyScalar(delta * 5.0));
+      p.velocity.x += curl.x * dt * 5.0;
+      p.velocity.y += curl.y * dt * 5.0;
+      p.velocity.z += curl.z * dt * 5.0;
 
-      // Force field interaction
-      for (const force of forces) {
-        const fPos = new THREE.Vector3(
-          force.position.x,
-          force.position.y,
-          force.position.z
-        );
-        const dir = new THREE.Vector3().subVectors(fPos, p.position);
-        const distSq = dir.lengthSq();
+      // Force fields
+      for (let f = 0; f < forces.length; f++) {
+        const force = forces[f];
+        _fPos.set(force.position.x, force.position.y, force.position.z);
+        _dir.subVectors(_fPos, p.position);
+        const distSq = _dir.lengthSq();
 
-        if (distSq > 0.1 && distSq < 500) {
-          dir.normalize();
-          const baseStr =
-            (force.permanent ? 150.0 : 100.0) * forceStrength;
+        if (distSq > 0.1 && distSq < 400) {
+          _dir.normalize();
+          const baseStr = (force.permanent ? 150.0 : 100.0) * forceStrength;
           const strength = baseStr / distSq;
           if (force.type === 'attractor') {
-            p.velocity.add(dir.multiplyScalar(strength * delta));
-            // Color brightening near attractors
-            if (distSq < 12) {
-              p.baseColor.lerp(whiteColor, 0.025);
-            }
+            p.velocity.x += _dir.x * strength * dt;
+            p.velocity.y += _dir.y * strength * dt;
+            p.velocity.z += _dir.z * strength * dt;
           } else {
-            p.velocity.sub(dir.multiplyScalar(strength * delta));
+            p.velocity.x -= _dir.x * strength * dt;
+            p.velocity.y -= _dir.y * strength * dt;
+            p.velocity.z -= _dir.z * strength * dt;
           }
         }
       }
 
-      // Damping
+      // Damping & integration
       p.velocity.multiplyScalar(0.96);
-      p.position.addScaledVector(p.velocity, delta);
+      p.position.x += p.velocity.x * dt;
+      p.position.y += p.velocity.y * dt;
+      p.position.z += p.velocity.z * dt;
 
-      // Color fade to ember as life decreases
+      // Color fade
       const lifeRatio = p.life / PARTICLE_LIFETIME;
       p.color.copy(p.baseColor);
       p.color.lerp(emberColor, Math.pow(1 - lifeRatio, 2.5));
 
-      // Transform update
+      // Transform
       dummy.position.copy(p.position);
-
       const speed = p.velocity.length();
       const scale = lifeRatio * 0.08;
-      const stretch = Math.min(4, Math.max(1, speed * 0.1));
-
+      const stretch = Math.min(3, Math.max(1, speed * 0.08));
       dummy.scale.set(scale, scale, scale * stretch);
 
-      // Orient along velocity
       if (speed > 0.01) {
-        const velDir = p.velocity.clone().normalize();
-        quaternion.setFromUnitVectors(up, velDir);
-        dummy.quaternion.copy(quaternion);
+        _dir.copy(p.velocity).normalize();
+        _quat.setFromUnitVectors(_up, _dir);
+        dummy.quaternion.copy(_quat);
       }
 
       dummy.updateMatrix();
@@ -240,7 +235,6 @@ export function Particles({
       meshRef.current.setColorAt(i, p.color);
     }
 
-    // Update shared stats
     gameStats.activeParticles = activeCount;
     gameStats.forceFieldCount = forces.length;
 
@@ -252,11 +246,11 @@ export function Particles({
 
   return (
     <instancedMesh ref={meshRef} args={[undefined, undefined, MAX_PARTICLES]}>
-      <sphereGeometry args={[1, 10, 10]} />
+      <sphereGeometry args={[1, 8, 8]} />
       <meshBasicMaterial
         map={particleTexture}
         transparent
-        opacity={0.85}
+        opacity={0.8}
         blending={THREE.AdditiveBlending}
         depthWrite={false}
       />
